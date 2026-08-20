@@ -13,33 +13,39 @@ def ask_ai(prompt):
             }
         ],
         response_format={"type": "json_object"},
+        max_tokens=7000,
+        timeout=60.0,
     )
 
-    return response.choices[0].message.content
+    content = response.choices[0].message.content
+
+    if not content:
+        raise ValueError("AI returned no content")
+
+    return content
 
 
 def build_resume_prompt(resume_text):
     return f"""
-You are a resume information extraction system.
+You are a professional resume parser.
 
-Extract only information that is explicitly present in the resume.
+Extract ONLY information explicitly present in the resume.
 
 Rules:
-- Never invent, guess, or assume missing information.
+- Never invent, guess, or assume information.
 - Missing single values must be null.
 - Missing lists must be [].
-- Treat the supplied text as one complete resume.
-- Combine information correctly across multiple pages.
 - Keep separate jobs, education records, and projects.
-- Preserve dates as written whenever possible.
+- Preserve dates as written.
 - Do not calculate years of experience.
-- Do not invent skills, technologies, institutions, grades,
-  certifications, languages, hobbies, achievements, or awards.
-- Skills explicitly listed in a skills section belong in "skills".
-- Technologies mentioned elsewhere may go in "additional_technologies".
-- Preserve skill categories when the resume provides them.
-- Do not include explanations outside the JSON.
+- Do not invent skills or technologies.
+- Skills listed in the Skills section belong in skills.
+- Preserve skill groupings when provided.
+- Do not unnecessarily split phrases into separate skills.
+- Keep each project separate.
+- Keep each employment record separate.
 - Return valid JSON only.
+- Do not include explanations outside JSON.
 
 Return exactly this structure:
 
@@ -54,9 +60,7 @@ Return exactly this structure:
         "github": null,
         "portfolio": null
     }},
-
     "summary": null,
-
     "skills": [
         {{
             "name": null,
@@ -64,7 +68,6 @@ Return exactly this structure:
             "notes": null
         }}
     ],
-
     "additional_technologies": [
         {{
             "name": null,
@@ -72,7 +75,6 @@ Return exactly this structure:
             "notes": null
         }}
     ],
-
     "experience": [
         {{
             "job_title": null,
@@ -83,7 +85,6 @@ Return exactly this structure:
             "description": null
         }}
     ],
-
     "education": [
         {{
             "degree": null,
@@ -95,7 +96,6 @@ Return exactly this structure:
             "field_of_study": null
         }}
     ],
-
     "projects": [
         {{
             "name": null,
@@ -104,7 +104,6 @@ Return exactly this structure:
             "description": null
         }}
     ],
-
     "certifications": [],
     "languages": [],
     "hobbies_and_interests": [],
@@ -116,7 +115,7 @@ Return exactly this structure:
     "additional_information": []
 }}
 
-RESUME:
+RESUME TEXT:
 
 {resume_text}
 """
@@ -125,6 +124,35 @@ RESUME:
 def extract_resume_data(resume_text):
     prompt = build_resume_prompt(resume_text)
 
-    result = ask_ai(prompt)
+    for attempt in range(2):
+        result = ask_ai(prompt)
 
-    return json.loads(result)
+        try:
+            return json.loads(result)
+
+        except json.JSONDecodeError as error:
+            if attempt == 1:
+                raise ValueError(
+                    f"AI returned invalid JSON after retry: {error}"
+                )
+
+            prompt = f"""
+Return ONLY valid JSON.
+
+Extract the resume information below.
+
+Do not invent information.
+Use null for missing values.
+Use [] for missing lists.
+Keep separate jobs, education records, and projects.
+Keep descriptions concise.
+Do not include explanations.
+
+Use exactly the JSON structure requested previously.
+
+RESUME:
+
+{resume_text}
+"""
+
+    raise ValueError("AI extraction failed")
