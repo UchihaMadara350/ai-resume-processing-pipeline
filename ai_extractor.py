@@ -1,9 +1,9 @@
 import json
 
-from config import client, MODEL
+from config import client, MODEL, gemini_client, GEMINI_MODEL
 
 
-def ask_ai(prompt):
+def ask_openrouter(prompt):
     response = client.chat.completions.create(
         model=MODEL,
         messages=[
@@ -20,9 +20,39 @@ def ask_ai(prompt):
     content = response.choices[0].message.content
 
     if not content:
-        raise ValueError("AI returned no content")
+        raise ValueError("OpenRouter returned no content")
 
     return content
+
+
+def ask_gemini(prompt):
+    last_error = None
+
+    for attempt in range(2):
+        try:
+            response = gemini_client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=prompt,
+                config={
+                    "response_mime_type": "application/json",
+                },
+            )
+
+            content = response.text
+
+            if not content:
+                raise ValueError("Gemini returned no content")
+
+            return content
+
+        except Exception as error:
+            last_error = error
+
+            if attempt == 0:
+                print("Gemini temporary failure. Retrying...")
+                continue
+
+    raise last_error
 
 
 def build_resume_prompt(resume_text):
@@ -124,35 +154,38 @@ RESUME TEXT:
 def extract_resume_data(resume_text):
     prompt = build_resume_prompt(resume_text)
 
-    for attempt in range(2):
-        result = ask_ai(prompt)
+    errors = []
+
+    # Provider 1: OpenRouter
+    try:
+        print(f"Trying OpenRouter: {MODEL}")
+        result = ask_openrouter(prompt)
 
         try:
-            return json.loads(result)
-
+            data = json.loads(result)
+            print("OpenRouter succeeded.")
+            return data
         except json.JSONDecodeError as error:
-            if attempt == 1:
-                raise ValueError(
-                    f"AI returned invalid JSON after retry: {error}"
-                )
+            errors.append(f"OpenRouter invalid JSON: {error}")
 
-            prompt = f"""
-Return ONLY valid JSON.
+    except Exception as error:
+        errors.append(f"OpenRouter failed: {error}")
 
-Extract the resume information below.
+    # Provider 2: Gemini
+    try:
+        print(f"Trying Gemini: {GEMINI_MODEL}")
+        result = ask_gemini(prompt)
 
-Do not invent information.
-Use null for missing values.
-Use [] for missing lists.
-Keep separate jobs, education records, and projects.
-Keep descriptions concise.
-Do not include explanations.
+        try:
+            data = json.loads(result)
+            print("Gemini succeeded.")
+            return data
+        except json.JSONDecodeError as error:
+            errors.append(f"Gemini invalid JSON: {error}")
 
-Use exactly the JSON structure requested previously.
+    except Exception as error:
+        errors.append(f"Gemini failed: {error}")
 
-RESUME:
-
-{resume_text}
-"""
-
-    raise ValueError("AI extraction failed")
+    raise ValueError(
+        "All AI providers failed.\n" + "\n".join(errors)
+    )
