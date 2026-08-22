@@ -1,0 +1,14 @@
+{
+  "candidates": [
+    {
+      "candidate_id": "test-001",
+      "full_name": "Dhruv Mathur",
+      "document_url": "https://example.com/resume.pdf"
+    },
+    {
+      "candidate_id": "test-002",
+      "full_name": "Preetinder Singh",
+      "document_url": "https://example.com/resume.pdf"
+    }
+  ]
+}
