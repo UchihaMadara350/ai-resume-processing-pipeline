@@ -8,3 +8,4 @@ uvicorn
 python-multipart
 
 google-genai
+requests
