@@ -16,26 +16,15 @@ class MicroprixClient:
 
         self.email = os.getenv("MICROPRIX_EMAIL")
         self.password = os.getenv("MICROPRIX_PASSWORD")
-        self.client_id = os.getenv("MICROPRIX_CLIENT_ID")
-        self.client_secret = os.getenv("MICROPRIX_CLIENT_SECRET")
 
         self.token = None
         self.token_type = "Bearer"
 
-        required = {
-            "MICROPRIX_EMAIL": self.email,
-            "MICROPRIX_PASSWORD": self.password,
-            "MICROPRIX_CLIENT_ID": self.client_id,
-            "MICROPRIX_CLIENT_SECRET": self.client_secret,
-        }
+        if not self.email:
+            raise ValueError("MICROPRIX_EMAIL is not set.")
 
-        missing = [key for key, value in required.items() if not value]
-
-        if missing:
-            raise ValueError(
-                "Missing Microprix environment variables: "
-                + ", ".join(missing)
-            )
+        if not self.password:
+            raise ValueError("MICROPRIX_PASSWORD is not set.")
 
     def login(self):
         response = requests.post(
@@ -43,8 +32,6 @@ class MicroprixClient:
             headers={
                 "Accept": "application/json",
                 "Content-Type": "application/json",
-                "client_id": self.client_id,
-                "client_secret": self.client_secret,
             },
             json={
                 "email": self.email,
