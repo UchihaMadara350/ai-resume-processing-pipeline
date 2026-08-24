@@ -18,6 +18,39 @@ def validate_url(url):
         raise ValueError("Invalid document URL.")
 
 
+def detect_file_type(file_bytes, content_type=""):
+    content_type = content_type.lower()
+
+    if file_bytes.startswith(b"%PDF-"):
+        return "pdf"
+
+    if file_bytes.startswith(b"PK\x03\x04"):
+        if (
+            "wordprocessingml" in content_type
+            or "officedocument.word" in content_type
+        ):
+            return "docx"
+
+        if (
+            "spreadsheetml" in content_type
+            or "officedocument.spreadsheet" in content_type
+        ):
+            return "xlsx"
+
+        return "zip"
+
+    if file_bytes.startswith(b"\xFF\xD8\xFF"):
+        return "jpg"
+
+    if file_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+
+    if file_bytes.startswith(b"GIF87a") or file_bytes.startswith(b"GIF89a"):
+        return "gif"
+
+    return "unknown"
+
+
 def download_document(url):
     validate_url(url)
 
@@ -28,11 +61,13 @@ def download_document(url):
         allow_redirects=True,
         headers={
             "User-Agent": "ResumeParser/1.0",
-            "Accept": "application/pdf",
+            "Accept": "*/*",
         },
     )
 
     response.raise_for_status()
+
+    content_type = response.headers.get("Content-Type", "").lower()
 
     chunks = []
     total_size = 0
@@ -44,7 +79,9 @@ def download_document(url):
         total_size += len(chunk)
 
         if total_size > MAX_FILE_SIZE:
-            raise ValueError("Document exceeds the maximum allowed size.")
+            raise ValueError(
+                "Document exceeds the maximum allowed size."
+            )
 
         chunks.append(chunk)
 
@@ -53,9 +90,18 @@ def download_document(url):
     if not file_bytes:
         raise ValueError("Downloaded document is empty.")
 
-    if not file_bytes.startswith(b"%PDF-"):
-        raise ValueError("Downloaded file is not a valid PDF.")
+    file_type = detect_file_type(
+        file_bytes,
+        content_type,
+    )
 
     sha256 = hashlib.sha256(file_bytes).hexdigest()
 
-    return file_bytes, sha256
+    return {
+        "url": url,
+        "content_type": content_type,
+        "file_type": file_type,
+        "size": len(file_bytes),
+        "sha256": sha256,
+        "bytes": file_bytes,
+    }
