@@ -3,10 +3,17 @@ import time
 
 
 class ProviderState:
-    def __init__(self, name, call, priority=100):
+    def __init__(
+        self,
+        name,
+        call,
+        priority=100,
+        cooldown_seconds=300,
+    ):
         self.name = name
         self.call = call
         self.priority = priority
+        self.cooldown_seconds = cooldown_seconds
 
         self.consecutive_failures = 0
         self.cooldown_until = 0.0
@@ -26,7 +33,7 @@ class ProviderState:
             self.last_error = None
             self.total_successes += 1
 
-    def record_failure(self, error, cooldown_seconds):
+    def record_failure(self, error):
         with self.lock:
             self.consecutive_failures += 1
             self.total_failures += 1
@@ -34,16 +41,17 @@ class ProviderState:
 
             if self.consecutive_failures >= 2:
                 self.cooldown_until = (
-                    time.monotonic() + cooldown_seconds
+                    time.monotonic() + self.cooldown_seconds
                 )
 
 
 class AIRouter:
-    def __init__(self, providers):
+    def __init__(self, providers, validator=None):
         self.providers = sorted(
             providers,
             key=lambda provider: provider.priority,
         )
+        self.validator = validator
 
     def generate(self, prompt):
         errors = []
@@ -60,15 +68,16 @@ class AIRouter:
                 print(f"Trying {provider.name}...")
 
                 start = time.perf_counter()
-
                 result = provider.call(prompt)
-
                 latency = time.perf_counter() - start
 
                 if not result:
                     raise ValueError(
                         f"{provider.name} returned empty content."
                     )
+
+                if self.validator is not None:
+                    self.validator(result)
 
                 provider.record_success()
 
@@ -80,17 +89,14 @@ class AIRouter:
                 return result
 
             except Exception as error:
-                provider.record_failure(
-                    error,
-                    cooldown_seconds=300,
-                )
+                provider.record_failure(error)
 
                 errors.append(
                     f"{provider.name}: {error}"
                 )
 
                 print(
-                    f"{provider.name} failed."
+                    f"{provider.name} failed: {error}"
                 )
 
         raise RuntimeError(

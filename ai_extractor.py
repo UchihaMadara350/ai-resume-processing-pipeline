@@ -2,6 +2,27 @@ import json
 
 from config import client, MODEL, gemini_client, GEMINI_MODEL
 from model_router import AIRouter, ProviderState
+from ai_validator import validate_resume_result
+
+import os
+
+from dotenv import load_dotenv
+from openai import OpenAI
+
+load_dotenv("/workspaces/resume-parser-ai/.env")
+
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b")
+
+groq_client = None
+
+if GROQ_API_KEY:
+    groq_client = OpenAI(
+        base_url="https://api.groq.com/openai/v1",
+        api_key=GROQ_API_KEY,
+        timeout=60.0,
+)
+
 
 
 def ask_gemini(prompt):
@@ -43,7 +64,37 @@ def ask_openrouter(prompt):
     return content
 
 
+
+def ask_groq(prompt):
+    if groq_client is None:
+        raise ValueError("GROQ_API_KEY is not configured.")
+
+    response = groq_client.chat.completions.create(
+        model=GROQ_MODEL,
+        messages=[
+            {
+                "role": "user",
+                "content": prompt,
+            }
+        ],
+        response_format={"type": "json_object"},
+        max_completion_tokens=3000,
+        reasoning_effort="low",
+        timeout=60.0,
+    )
+
+    content = response.choices[0].message.content
+
+    if not content:
+        raise ValueError("Groq returned no content.")
+
+    return content
+
+
 AI_ROUTER = AIRouter(
+    validator=lambda content: validate_resume_result(
+        json.loads(content)
+    ),
     providers=[
         ProviderState(
             name=f"Gemini ({GEMINI_MODEL})",
@@ -51,9 +102,14 @@ AI_ROUTER = AIRouter(
             priority=10,
         ),
         ProviderState(
+            name=f"Groq ({GROQ_MODEL})",
+            call=ask_groq,
+            priority=20,
+        ),
+        ProviderState(
             name=f"OpenRouter ({MODEL})",
             call=ask_openrouter,
-            priority=20,
+            priority=30,
         ),
     ]
 )
@@ -166,5 +222,7 @@ def extract_resume_data(resume_text):
         raise ValueError(
             f"AI returned invalid JSON: {error}"
         )
+
+    validate_resume_result(data)
 
     return data

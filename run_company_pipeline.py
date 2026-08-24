@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from pathlib import Path
 
@@ -19,6 +20,8 @@ OUTPUT_DIR = Path("output/company")
 
 PROCESS_WORKERS = 5
 UPLOAD_WORKERS = 3
+
+EXPORT_EXCEL = os.getenv("EXPORT_EXCEL", "false").lower() == "true"
 
 
 def safe_name(value):
@@ -111,10 +114,14 @@ def build_processor(client, lock_manager):
                 ensure_ascii=False,
             )
 
-        export_resume_to_excel(
-            result,
-            excel_path,
-        )
+        if EXPORT_EXCEL:
+            export_resume_to_excel(
+                result,
+                excel_path,
+            )
+            print(f"[EXCEL] Candidate {candidate_id}: saved")
+        else:
+            excel_path = None
 
         print(
             f"[DONE] Candidate {candidate_id}"
