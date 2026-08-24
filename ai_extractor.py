@@ -65,6 +65,19 @@ def ask_openrouter(prompt):
 
 
 
+
+MISTRAL_API_KEY = os.getenv("MISTRAL_API_KEY")
+MISTRAL_MODEL = os.getenv("MISTRAL_MODEL", "mistral-small-latest")
+
+mistral_client = None
+
+if MISTRAL_API_KEY:
+    mistral_client = OpenAI(
+        base_url="https://api.mistral.ai/v1",
+        api_key=MISTRAL_API_KEY,
+        timeout=60.0,
+    )
+
 def ask_groq(prompt):
     if groq_client is None:
         raise ValueError("GROQ_API_KEY is not configured.")
@@ -91,6 +104,32 @@ def ask_groq(prompt):
     return content
 
 
+
+def ask_mistral(prompt):
+    if mistral_client is None:
+        raise ValueError("MISTRAL_API_KEY is not configured.")
+
+    response = mistral_client.chat.completions.create(
+        model=MISTRAL_MODEL,
+        messages=[
+            {
+                "role": "user",
+                "content": prompt,
+            }
+        ],
+        response_format={"type": "json_object"},
+        max_tokens=3000,
+        timeout=60.0,
+    )
+
+    content = response.choices[0].message.content
+
+    if not content:
+        raise ValueError("Mistral returned no content.")
+
+    return content
+
+
 AI_ROUTER = AIRouter(
     validator=lambda content: validate_resume_result(
         json.loads(content)
@@ -107,9 +146,14 @@ AI_ROUTER = AIRouter(
             priority=20,
         ),
         ProviderState(
+            name=f"Mistral ({MISTRAL_MODEL})",
+            call=ask_mistral,
+            priority=30,
+        ),
+        ProviderState(
             name=f"OpenRouter ({MODEL})",
             call=ask_openrouter,
-            priority=30,
+            priority=40,
         ),
     ]
 )
