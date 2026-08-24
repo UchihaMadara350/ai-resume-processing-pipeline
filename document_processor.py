@@ -1,20 +1,19 @@
+import hashlib
 import tempfile
 from pathlib import Path
 
 from ai_extractor import extract_resume_data
 from document_cache import get_document_by_hash, save_document
-from pdf_extractor import extract_text_from_pdf
+from document_text_extractor import extract_text
 from security_scanner import scan_document
 
 
 def process_document_bytes(
     file_bytes,
     source_url=None,
-    filename="document.pdf",
+    filename="document",
     file_type="pdf",
 ):
-    import hashlib
-
     sha256 = hashlib.sha256(file_bytes).hexdigest()
 
     cached = get_document_by_hash(sha256)
@@ -23,12 +22,12 @@ def process_document_bytes(
         print("Cache hit: reusing processed result.")
         return cached["result_json"]
 
-    if file_type != "pdf":
+    if file_type not in {"pdf", "docx"}:
         raise ValueError(
             f"Unsupported document type for current parser: {file_type}"
         )
 
-    security_result = scan_document(file_bytes)
+    security_result = scan_document(file_bytes, file_type)
 
     if not security_result["safe"]:
         save_document(
@@ -49,18 +48,20 @@ def process_document_bytes(
     temp_path = None
 
     try:
+        suffix = ".pdf" if file_type == "pdf" else ".docx"
+
         with tempfile.NamedTemporaryFile(
-            suffix=".pdf",
+            suffix=suffix,
             delete=False,
         ) as temp_file:
             temp_path = Path(temp_file.name)
             temp_file.write(file_bytes)
 
-        text = extract_text_from_pdf(temp_path)
+        text = extract_text(temp_path, file_type)
 
         if not text.strip():
             raise ValueError(
-                "No text could be extracted from PDF."
+                "No text could be extracted from document."
             )
 
         result = extract_resume_data(text)
@@ -88,6 +89,6 @@ def process_document(url):
     return process_document_bytes(
         file_bytes=document["bytes"],
         source_url=url,
-        filename=Path(url).name or "document.pdf",
+        filename=Path(url).name or "document",
         file_type=document["file_type"],
     )
