@@ -1,6 +1,24 @@
 import json
 
 from config import client, MODEL, gemini_client, GEMINI_MODEL
+from model_router import AIRouter, ProviderState
+
+
+def ask_gemini(prompt):
+    response = gemini_client.models.generate_content(
+        model=GEMINI_MODEL,
+        contents=prompt,
+        config={
+            "response_mime_type": "application/json",
+        },
+    )
+
+    content = response.text
+
+    if not content:
+        raise ValueError("Gemini returned no content")
+
+    return content
 
 
 def ask_openrouter(prompt):
@@ -9,12 +27,12 @@ def ask_openrouter(prompt):
         messages=[
             {
                 "role": "user",
-                "content": prompt
+                "content": prompt,
             }
         ],
         response_format={"type": "json_object"},
         max_tokens=7000,
-        timeout=60.0,
+        timeout=30.0,
     )
 
     content = response.choices[0].message.content
@@ -25,34 +43,20 @@ def ask_openrouter(prompt):
     return content
 
 
-def ask_gemini(prompt):
-    last_error = None
-
-    for attempt in range(2):
-        try:
-            response = gemini_client.models.generate_content(
-                model=GEMINI_MODEL,
-                contents=prompt,
-                config={
-                    "response_mime_type": "application/json",
-                },
-            )
-
-            content = response.text
-
-            if not content:
-                raise ValueError("Gemini returned no content")
-
-            return content
-
-        except Exception as error:
-            last_error = error
-
-            if attempt == 0:
-                print("Gemini temporary failure. Retrying...")
-                continue
-
-    raise last_error
+AI_ROUTER = AIRouter(
+    providers=[
+        ProviderState(
+            name=f"Gemini ({GEMINI_MODEL})",
+            call=ask_gemini,
+            priority=10,
+        ),
+        ProviderState(
+            name=f"OpenRouter ({MODEL})",
+            call=ask_openrouter,
+            priority=20,
+        ),
+    ]
+)
 
 
 def build_resume_prompt(resume_text):
@@ -154,38 +158,13 @@ RESUME TEXT:
 def extract_resume_data(resume_text):
     prompt = build_resume_prompt(resume_text)
 
-    errors = []
+    result = AI_ROUTER.generate(prompt)
 
-    # Provider 1: OpenRouter
     try:
-        print(f"Trying OpenRouter: {MODEL}")
-        result = ask_openrouter(prompt)
+        data = json.loads(result)
+    except json.JSONDecodeError as error:
+        raise ValueError(
+            f"AI returned invalid JSON: {error}"
+        )
 
-        try:
-            data = json.loads(result)
-            print("OpenRouter succeeded.")
-            return data
-        except json.JSONDecodeError as error:
-            errors.append(f"OpenRouter invalid JSON: {error}")
-
-    except Exception as error:
-        errors.append(f"OpenRouter failed: {error}")
-
-    # Provider 2: Gemini
-    try:
-        print(f"Trying Gemini: {GEMINI_MODEL}")
-        result = ask_gemini(prompt)
-
-        try:
-            data = json.loads(result)
-            print("Gemini succeeded.")
-            return data
-        except json.JSONDecodeError as error:
-            errors.append(f"Gemini invalid JSON: {error}")
-
-    except Exception as error:
-        errors.append(f"Gemini failed: {error}")
-
-    raise ValueError(
-        "All AI providers failed.\n" + "\n".join(errors)
-    )
+    return data

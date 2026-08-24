@@ -1,69 +1,116 @@
+import threading
 import time
 
-from config import client
+
+class ProviderState:
+    def __init__(self, name, call, priority=100):
+        self.name = name
+        self.call = call
+        self.priority = priority
+
+        self.consecutive_failures = 0
+        self.cooldown_until = 0.0
+        self.last_error = None
+        self.total_successes = 0
+        self.total_failures = 0
+        self.lock = threading.Lock()
+
+    def is_available(self):
+        with self.lock:
+            return time.monotonic() >= self.cooldown_until
+
+    def record_success(self):
+        with self.lock:
+            self.consecutive_failures = 0
+            self.cooldown_until = 0.0
+            self.last_error = None
+            self.total_successes += 1
+
+    def record_failure(self, error, cooldown_seconds):
+        with self.lock:
+            self.consecutive_failures += 1
+            self.total_failures += 1
+            self.last_error = str(error)
+
+            if self.consecutive_failures >= 2:
+                self.cooldown_until = (
+                    time.monotonic() + cooldown_seconds
+                )
 
 
-MODEL_POOL = [
-    "dots-studio/dots-3-note-preview:free",
-    "nvidia/nemotron-3-super-120b-a12b:free",
-    "nvidia/nemotron-3-ultra-550b-a55b:free",
-    "z-ai/glm-5.2:free",
-    "liquid/lfm-2.5-2.6b:free",
-    "nvidia/nemotron-nano-9b-v2:free",
-    "nvidia/nemotron-3-nano-30b-a3b:free",
-    "openai/gpt-oss-20b:free",
-]
-
-
-def benchmark_model(model):
-    start = time.perf_counter()
-
-    try:
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {
-                    "role": "user",
-                    "content": "Reply with exactly: PING"
-                }
-            ],
-            max_tokens=100,
-            timeout=15.0,
+class AIRouter:
+    def __init__(self, providers):
+        self.providers = sorted(
+            providers,
+            key=lambda provider: provider.priority,
         )
 
-        elapsed = time.perf_counter() - start
-        content = response.choices[0].message.content
+    def generate(self, prompt):
+        errors = []
 
-        return {
-            "model": model,
-            "success": content is not None,
-            "latency": round(elapsed, 2),
-            "response": content,
-        }
+        for provider in self.providers:
+            if not provider.is_available():
+                print(
+                    f"Skipping {provider.name}: "
+                    "provider in cooldown."
+                )
+                continue
 
-    except Exception as error:
-        elapsed = time.perf_counter() - start
+            try:
+                print(f"Trying {provider.name}...")
 
-        return {
-            "model": model,
-            "success": False,
-            "latency": round(elapsed, 2),
-            "error": str(error),
-        }
+                start = time.perf_counter()
 
+                result = provider.call(prompt)
 
-def benchmark_all_models():
-    results = []
+                latency = time.perf_counter() - start
 
-    for model in MODEL_POOL:
-        print(f"Testing {model}...")
+                if not result:
+                    raise ValueError(
+                        f"{provider.name} returned empty content."
+                    )
 
-        result = benchmark_model(model)
-        results.append(result)
+                provider.record_success()
 
-        if result["success"]:
-            print(f"  ✓ {result['latency']}s")
-        else:
-            print(f"  ✗ {result['latency']}s")
+                print(
+                    f"{provider.name} succeeded "
+                    f"({latency:.2f}s)."
+                )
 
-    return results
+                return result
+
+            except Exception as error:
+                provider.record_failure(
+                    error,
+                    cooldown_seconds=300,
+                )
+
+                errors.append(
+                    f"{provider.name}: {error}"
+                )
+
+                print(
+                    f"{provider.name} failed."
+                )
+
+        raise RuntimeError(
+            "All AI providers failed:\n"
+            + "\n".join(errors)
+        )
+
+    def health(self):
+        result = {}
+
+        for provider in self.providers:
+            with provider.lock:
+                result[provider.name] = {
+                    "available": provider.is_available(),
+                    "failures": provider.total_failures,
+                    "successes": provider.total_successes,
+                    "consecutive_failures": (
+                        provider.consecutive_failures
+                    ),
+                    "last_error": provider.last_error,
+                }
+
+        return result
