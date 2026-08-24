@@ -1,4 +1,93 @@
+import subprocess
+import tempfile
+from pathlib import Path
+
+
 MAX_FILE_SIZE = 10 * 1024 * 1024
+CLAMSCAN_TIMEOUT = 30
+
+
+def _clamav_scan(file_bytes, file_type):
+    suffix = f".{file_type}"
+
+    temp_path = None
+
+    try:
+        with tempfile.NamedTemporaryFile(
+            suffix=suffix,
+            delete=False,
+        ) as temp_file:
+            temp_path = Path(temp_file.name)
+            temp_file.write(file_bytes)
+
+        temp_path.chmod(0o644)
+
+        result = subprocess.run(
+            [
+                "clamdscan",
+                "--no-summary",
+                str(temp_path),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=CLAMSCAN_TIMEOUT,
+        )
+
+        # ClamAV:
+        # 0 = clean
+        # 1 = malware found
+        # 2 = error
+        if result.returncode == 0:
+            return {
+                "safe": True,
+                "reason": "ClamAV scan passed.",
+                "scanner": "clamdscan",
+            }
+
+        if result.returncode == 1:
+            return {
+                "safe": False,
+                "reason": "ClamAV detected malware.",
+                "scanner": "clamdscan",
+                "details": result.stdout.strip(),
+            }
+
+        return {
+            "safe": False,
+            "reason": "ClamAV scan failed.",
+            "scanner": "clamdscan",
+            "details": (
+                result.stderr.strip()
+                or result.stdout.strip()
+                or "Unknown ClamAV error."
+            ),
+        }
+
+    except FileNotFoundError:
+        return {
+            "safe": False,
+            "reason": "ClamAV scanner is not installed.",
+            "scanner": "clamdscan",
+        }
+
+    except subprocess.TimeoutExpired:
+        return {
+            "safe": False,
+            "reason": "ClamAV scan timed out.",
+            "scanner": "clamdscan",
+        }
+
+    except Exception as error:
+        return {
+            "safe": False,
+            "reason": "ClamAV scan failed unexpectedly.",
+            "scanner": "clamdscan",
+            "details": str(error),
+        }
+
+    finally:
+        if temp_path:
+            temp_path.unlink(missing_ok=True)
 
 
 def _pdf_scan(file_bytes):
@@ -42,14 +131,12 @@ def _pdf_scan(file_bytes):
 
 
 def _office_scan(file_bytes, file_type):
-    # DOCX/XLSX are ZIP-based Office Open XML containers.
     if not file_bytes.startswith(b"PK\x03\x04"):
         return {
             "safe": False,
             "reason": f"Invalid {file_type.upper()} container signature.",
         }
 
-    # Basic archive-level checks. This is not a malware scanner.
     text = file_bytes[:2_000_000].decode(
         "latin-1",
         errors="ignore",
@@ -57,7 +144,6 @@ def _office_scan(file_bytes, file_type):
 
     suspicious_markers = [
         "vbaProject.bin",
-        "msi",
         "powershell",
         "cmd.exe",
         "wscript",
@@ -97,13 +183,37 @@ def scan_document(file_bytes, file_type="pdf"):
             "reason": "Document exceeds maximum allowed size.",
         }
 
-    if file_type == "pdf":
-        return _pdf_scan(file_bytes)
+    # Real malware scan first.
+    clam_result = _clamav_scan(
+        file_bytes,
+        file_type,
+    )
 
-    if file_type in {"docx", "xlsx"}:
-        return _office_scan(file_bytes, file_type)
+    if not clam_result["safe"]:
+        return clam_result
+
+    # Additional format-specific checks.
+    if file_type == "pdf":
+        format_result = _pdf_scan(file_bytes)
+
+    elif file_type in {"docx", "xlsx"}:
+        format_result = _office_scan(
+            file_bytes,
+            file_type,
+        )
+
+    else:
+        return {
+            "safe": False,
+            "reason": f"Unsupported document type: {file_type}",
+        }
+
+    if not format_result["safe"]:
+        return format_result
 
     return {
-        "safe": False,
-        "reason": f"Unsupported document type: {file_type}",
+        "safe": True,
+        "reason": "ClamAV and format-specific security checks passed.",
+        "scanner": "clamdscan",
+        "markers": [],
     }
