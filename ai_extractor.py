@@ -105,6 +105,22 @@ def ask_groq(prompt):
 
 
 
+
+NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
+NVIDIA_MODEL = os.getenv(
+    "NVIDIA_MODEL",
+    "meta/llama-3.1-8b-instruct",
+)
+
+nvidia_client = None
+
+if NVIDIA_API_KEY:
+    nvidia_client = OpenAI(
+        base_url="https://integrate.api.nvidia.com/v1",
+        api_key=NVIDIA_API_KEY,
+        timeout=60.0,
+)
+
 def ask_mistral(prompt):
     if mistral_client is None:
         raise ValueError("MISTRAL_API_KEY is not configured.")
@@ -130,6 +146,32 @@ def ask_mistral(prompt):
     return content
 
 
+
+def ask_nvidia(prompt):
+    if nvidia_client is None:
+        raise ValueError("NVIDIA_API_KEY is not configured.")
+
+    response = nvidia_client.chat.completions.create(
+        model=NVIDIA_MODEL,
+        messages=[
+            {
+                "role": "user",
+                "content": prompt,
+            }
+        ],
+        response_format={"type": "json_object"},
+        max_tokens=3000,
+        timeout=60.0,
+    )
+
+    content = response.choices[0].message.content
+
+    if not content:
+        raise ValueError("NVIDIA returned no content.")
+
+    return content
+
+
 AI_ROUTER = AIRouter(
     validator=lambda content: validate_resume_result(
         json.loads(content)
@@ -151,9 +193,14 @@ AI_ROUTER = AIRouter(
             priority=30,
         ),
         ProviderState(
+            name=f"NVIDIA ({NVIDIA_MODEL})",
+            call=ask_nvidia,
+            priority=40,
+        ),
+        ProviderState(
             name=f"OpenRouter ({MODEL})",
             call=ask_openrouter,
-            priority=40,
+            priority=50,
         ),
     ]
 )
