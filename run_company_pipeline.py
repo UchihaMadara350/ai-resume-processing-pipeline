@@ -9,6 +9,8 @@ from document_processor import process_document_bytes
 from excel_exporter import export_resume_to_excel
 from microprix_client import MicroprixClient
 from microprix_submitter import MicroprixSubmitter
+from pipeline_errors import DocumentFlaggedError
+from job_status import get_job_status, set_job_status
 from pipeline_workers import (
     DocumentLockManager,
     process_jobs,
@@ -46,95 +48,120 @@ def make_output_paths(candidate):
 
 def build_processor(client, lock_manager):
     def process_one(candidate):
-        OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-
         candidate_id = candidate.get("id")
         document_url = candidate.get("document_url")
         document_filename = candidate.get("document_filename")
+        sha256 = None
 
         if not document_url:
+            set_job_status(
+                candidate_id=candidate_id,
+                status="failed",
+                filename=document_filename,
+                last_error="No document URL.",
+            )
+
             return {
                 "success": False,
+                "status": "failed",
                 "candidate": candidate,
-                "skipped": True,
                 "error": "No document URL.",
             }
+
+        set_job_status(
+            candidate_id=candidate_id,
+            status="processing",
+            filename=document_filename,
+        )
 
         print(
             f"[PROCESS] Candidate {candidate_id}: "
             f"{document_filename or 'unknown'}"
         )
 
-        document = download_document(document_url)
+        try:
+            document = download_document(document_url)
 
-        file_bytes = document["bytes"]
-        sha256 = document["sha256"]
-        file_type = document["file_type"]
+            file_bytes = document["bytes"]
+            sha256 = document["sha256"]
+            file_type = document["file_type"]
 
-        lock = lock_manager.get_lock(sha256)
-
-        # Only one worker can process a given document hash at a time.
-        with lock:
-            cached = get_document_by_hash(sha256)
-
-            if cached and cached["status"] == "processed":
-                print(
-                    f"[CACHE] Candidate {candidate_id}: "
-                    "reusing processed result."
-                )
-
-                result = cached["result_json"]
-                reused = True
-
-            else:
-                print(
-                    f"[AI] Candidate {candidate_id}: "
-                    f"processing {file_type}"
-                )
-
-                result = process_document_bytes(
-                    file_bytes=file_bytes,
-                    source_url=document_url,
-                    filename=document_filename or "document",
-                    file_type=file_type,
-                )
-
-                reused = False
-
-        json_path, excel_path = make_output_paths(candidate)
-
-        with json_path.open(
-            "w",
-            encoding="utf-8",
-        ) as file:
-            json.dump(
-                result,
-                file,
-                indent=2,
-                ensure_ascii=False,
+            set_job_status(
+                candidate_id=candidate_id,
+                status="processing",
+                document_hash=sha256,
+                filename=document_filename,
             )
 
-        if EXPORT_EXCEL:
-            export_resume_to_excel(
-                result,
-                excel_path,
+            lock = lock_manager.get_lock(sha256)
+
+            with lock:
+                cached = get_document_by_hash(sha256)
+
+                if cached and cached["status"] == "processed":
+                    print(
+                        f"[CACHE] Candidate {candidate_id}: "
+                        "reusing processed result."
+                    )
+
+                    result = cached["result_json"]
+                    reused = True
+
+                else:
+                    print(
+                        f"[AI] Candidate {candidate_id}: "
+                        f"processing {file_type}"
+                    )
+
+                    result = process_document_bytes(
+                        file_bytes=file_bytes,
+                        source_url=document_url,
+                        filename=document_filename or "document",
+                        file_type=file_type,
+                    )
+
+                    reused = False
+
+            set_job_status(
+                candidate_id=candidate_id,
+                status="processed",
+                document_hash=sha256,
+                filename=document_filename,
             )
-            print(f"[EXCEL] Candidate {candidate_id}: saved")
-        else:
-            excel_path = None
 
-        print(
-            f"[DONE] Candidate {candidate_id}"
-        )
+            print(
+                f"[DONE] Candidate {candidate_id}"
+            )
 
-        return {
-            "success": True,
-            "candidate": candidate,
-            "result": result,
-            "json_path": json_path,
-            "excel_path": excel_path,
-            "reused": reused,
-        }
+            return {
+                "success": True,
+                "status": "processed",
+                "candidate": candidate,
+                "result": result,
+                "json_path": None,
+                "excel_path": None,
+                "reused": reused,
+            }
+
+        except DocumentFlaggedError as error:
+            set_job_status(
+                candidate_id=candidate_id,
+                status="flagged",
+                document_hash=sha256,
+                filename=document_filename,
+                reason=str(error),
+            )
+            raise
+
+        except Exception as error:
+            set_job_status(
+                candidate_id=candidate_id,
+                status="failed",
+                document_hash=sha256,
+                filename=document_filename,
+                last_error=str(error),
+            )
+            raise
 
     return process_one
 
@@ -210,10 +237,131 @@ def main():
         lock_manager,
     )
 
+    jobs_to_process = []
+
+    queued_count = 0
+    skipped_processed = 0
+    skipped_flagged = 0
+    skipped_uploaded = 0
+    retried_failed = 0
+    recovered_processing = 0
+
+    for candidate in candidates:
+        candidate_id = candidate.get("id")
+        filename = candidate.get("document_filename")
+
+        existing = get_job_status(candidate_id)
+
+        if existing is None:
+            set_job_status(
+                candidate_id=candidate_id,
+                status="queued",
+                filename=filename,
+            )
+
+            jobs_to_process.append(candidate)
+            queued_count += 1
+            continue
+
+        status = existing["status"]
+
+        if status == "processed":
+            print(
+                f"[RESUME] Candidate {candidate_id}: "
+                "already processed, skipping."
+            )
+            skipped_processed += 1
+            continue
+
+        if status == "flagged":
+            print(
+                f"[RESUME] Candidate {candidate_id}: "
+                "already flagged, skipping."
+            )
+            skipped_flagged += 1
+            continue
+
+        if status == "uploaded":
+            print(
+                f"[RESUME] Candidate {candidate_id}: "
+                "already uploaded, skipping."
+            )
+            skipped_uploaded += 1
+            continue
+
+        if status == "failed":
+            print(
+                f"[RESUME] Candidate {candidate_id}: "
+                "retrying failed job."
+            )
+
+            set_job_status(
+                candidate_id=candidate_id,
+                status="queued",
+                document_hash=existing.get("document_hash"),
+                filename=filename or existing.get("filename"),
+                reason=None,
+                last_error=None,
+            )
+
+            jobs_to_process.append(candidate)
+            retried_failed += 1
+            continue
+
+        if status == "processing":
+            print(
+                f"[RESUME] Candidate {candidate_id}: "
+                "recovering interrupted job."
+            )
+
+            set_job_status(
+                candidate_id=candidate_id,
+                status="queued",
+                document_hash=existing.get("document_hash"),
+                filename=filename or existing.get("filename"),
+                reason=None,
+                last_error=None,
+            )
+
+            jobs_to_process.append(candidate)
+            recovered_processing += 1
+            continue
+
+        # Unknown status: treat it as retryable rather than silently
+        # dropping the candidate.
+        print(
+            f"[RESUME] Candidate {candidate_id}: "
+            f"unknown status '{status}', retrying."
+        )
+
+        set_job_status(
+            candidate_id=candidate_id,
+            status="queued",
+            document_hash=existing.get("document_hash"),
+            filename=filename or existing.get("filename"),
+            reason=None,
+            last_error=None,
+        )
+
+        jobs_to_process.append(candidate)
+        retried_failed += 1
+
+    print("\nQueue summary.")
+    print(f"Newly queued:       {queued_count}")
+    print(f"Already processed:  {skipped_processed}")
+    print(f"Already flagged:    {skipped_flagged}")
+    print(f"Already uploaded:   {skipped_uploaded}")
+    print(f"Retried failed:     {retried_failed}")
+    print(f"Recovered jobs:     {recovered_processing}")
+
+    print(
+        f"Jobs to process:    {len(jobs_to_process)}"
+    )
+
     print("\nStarting processing workers...")
 
     processed_results = process_jobs(
-        candidates,
+        jobs_to_process,
         processor,
         max_workers=PROCESS_WORKERS,
     )
@@ -228,6 +376,13 @@ def main():
         1
         for item in processed_results
         if not item.get("success")
+        and item.get("status") == "failed"
+    )
+
+    flagged = sum(
+        1
+        for item in processed_results
+        if item.get("status") == "flagged"
     )
 
     reused = sum(
