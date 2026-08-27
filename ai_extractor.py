@@ -5,6 +5,7 @@ from model_router import AIRouter, ProviderState
 from ai_validator import validate_resume_result
 
 import os
+import requests
 
 from dotenv import load_dotenv
 from openai import OpenAI
@@ -147,6 +148,18 @@ def ask_mistral(prompt):
 
 
 
+
+CLOUDFLARE_API_TOKEN = os.getenv(
+    "CLOUDFLARE_API_TOKEN"
+)
+CLOUDFLARE_ACCOUNT_ID = os.getenv(
+    "CLOUDFLARE_ACCOUNT_ID"
+)
+CLOUDFLARE_MODEL = os.getenv(
+    "CLOUDFLARE_MODEL",
+    "@cf/meta/llama-3.1-8b-instruct",
+)
+
 def ask_nvidia(prompt):
     if nvidia_client is None:
         raise ValueError("NVIDIA_API_KEY is not configured.")
@@ -172,6 +185,80 @@ def ask_nvidia(prompt):
     return content
 
 
+
+def ask_cloudflare(prompt):
+    if not CLOUDFLARE_API_TOKEN:
+        raise ValueError(
+            "CLOUDFLARE_API_TOKEN is not configured."
+        )
+
+    if not CLOUDFLARE_ACCOUNT_ID:
+        raise ValueError(
+            "CLOUDFLARE_ACCOUNT_ID is not configured."
+        )
+
+    url = (
+        "https://api.cloudflare.com/client/v4/"
+        f"accounts/{CLOUDFLARE_ACCOUNT_ID}"
+        f"/ai/run/{CLOUDFLARE_MODEL}"
+    )
+
+    response = requests.post(
+        url,
+        headers={
+            "Authorization": (
+                f"Bearer {CLOUDFLARE_API_TOKEN}"
+            ),
+            "Content-Type": "application/json",
+        },
+        json={
+            "messages": [
+                {
+                    "role": "user",
+                    "content": prompt,
+                }
+            ],
+            "response_format": {
+                "type": "json_object",
+            },
+            "max_tokens": 7000,
+            "temperature": 0,
+        },
+        timeout=120,
+    )
+
+    response.raise_for_status()
+
+    payload = response.json()
+
+    if not payload.get("success"):
+        raise ValueError(
+            "Cloudflare returned unsuccessful response."
+        )
+
+    result = payload.get("result", {})
+
+    if isinstance(result, dict):
+        content = result.get("response")
+    else:
+        content = result
+
+    if not content:
+        raise ValueError(
+            "Cloudflare returned no content."
+        )
+
+    if isinstance(content, dict):
+        return json.dumps(content)
+
+    if not isinstance(content, str):
+        raise ValueError(
+            "Cloudflare returned an unsupported response type."
+        )
+
+    return content
+
+
 AI_ROUTER = AIRouter(
     validator=lambda content: validate_resume_result(
         json.loads(content)
@@ -181,28 +268,39 @@ AI_ROUTER = AIRouter(
             name=f"Gemini ({GEMINI_MODEL})",
             call=ask_gemini,
             priority=10,
+            max_concurrent=2,
         ),
         ProviderState(
             name=f"Groq ({GROQ_MODEL})",
             call=ask_groq,
             priority=20,
+            max_concurrent=1,
         ),
         ProviderState(
             name=f"Mistral ({MISTRAL_MODEL})",
             call=ask_mistral,
             priority=30,
+            max_concurrent=1,
+        ),
+        ProviderState(
+            name=f"Cloudflare ({CLOUDFLARE_MODEL})",
+            call=ask_cloudflare,
+            priority=40,
+            max_concurrent=1,
         ),
         ProviderState(
             name=f"NVIDIA ({NVIDIA_MODEL})",
             call=ask_nvidia,
-            priority=40,
+            priority=50,
+            max_concurrent=1,
         ),
         ProviderState(
             name=f"OpenRouter ({MODEL})",
             call=ask_openrouter,
-            priority=50,
+            priority=100,
+            max_concurrent=1,
         ),
-    ]
+    ],
 )
 
 
