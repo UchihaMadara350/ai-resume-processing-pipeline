@@ -9,7 +9,6 @@ CLAMSCAN_TIMEOUT = 30
 
 def _clamav_scan(file_bytes, file_type):
     suffix = f".{file_type}"
-
     temp_path = None
 
     try:
@@ -33,13 +32,10 @@ def _clamav_scan(file_bytes, file_type):
             timeout=CLAMSCAN_TIMEOUT,
         )
 
-        # ClamAV:
-        # 0 = clean
-        # 1 = malware found
-        # 2 = error
         if result.returncode == 0:
             return {
                 "safe": True,
+                "status": "safe",
                 "reason": "ClamAV scan passed.",
                 "scanner": "clamdscan",
             }
@@ -47,6 +43,7 @@ def _clamav_scan(file_bytes, file_type):
         if result.returncode == 1:
             return {
                 "safe": False,
+                "status": "flagged",
                 "reason": "ClamAV detected malware.",
                 "scanner": "clamdscan",
                 "details": result.stdout.strip(),
@@ -54,7 +51,8 @@ def _clamav_scan(file_bytes, file_type):
 
         return {
             "safe": False,
-            "reason": "ClamAV scan failed.",
+            "status": "failed",
+            "reason": "ClamAV scan could not be completed.",
             "scanner": "clamdscan",
             "details": (
                 result.stderr.strip()
@@ -66,6 +64,7 @@ def _clamav_scan(file_bytes, file_type):
     except FileNotFoundError:
         return {
             "safe": False,
+            "status": "failed",
             "reason": "ClamAV scanner is not installed.",
             "scanner": "clamdscan",
         }
@@ -73,6 +72,7 @@ def _clamav_scan(file_bytes, file_type):
     except subprocess.TimeoutExpired:
         return {
             "safe": False,
+            "status": "failed",
             "reason": "ClamAV scan timed out.",
             "scanner": "clamdscan",
         }
@@ -80,6 +80,7 @@ def _clamav_scan(file_bytes, file_type):
     except Exception as error:
         return {
             "safe": False,
+            "status": "failed",
             "reason": "ClamAV scan failed unexpectedly.",
             "scanner": "clamdscan",
             "details": str(error),
@@ -94,6 +95,7 @@ def _pdf_scan(file_bytes):
     if not file_bytes.startswith(b"%PDF-"):
         return {
             "safe": False,
+            "status": "flagged",
             "reason": "Invalid PDF signature.",
         }
 
@@ -119,12 +121,14 @@ def _pdf_scan(file_bytes):
     if found:
         return {
             "safe": False,
+            "status": "flagged",
             "reason": "Suspicious PDF features detected.",
             "markers": found,
         }
 
     return {
         "safe": True,
+        "status": "safe",
         "reason": "Basic PDF security checks passed.",
         "markers": [],
     }
@@ -134,7 +138,11 @@ def _office_scan(file_bytes, file_type):
     if not file_bytes.startswith(b"PK\x03\x04"):
         return {
             "safe": False,
-            "reason": f"Invalid {file_type.upper()} container signature.",
+            "status": "flagged",
+            "reason": (
+                f"Invalid {file_type.upper()} "
+                "container signature."
+            ),
         }
 
     text = file_bytes[:2_000_000].decode(
@@ -159,13 +167,21 @@ def _office_scan(file_bytes, file_type):
     if found:
         return {
             "safe": False,
-            "reason": f"Suspicious {file_type.upper()} content detected.",
+            "status": "flagged",
+            "reason": (
+                f"Suspicious {file_type.upper()} "
+                "content detected."
+            ),
             "markers": found,
         }
 
     return {
         "safe": True,
-        "reason": f"Basic {file_type.upper()} security checks passed.",
+        "status": "safe",
+        "reason": (
+            f"Basic {file_type.upper()} "
+            "security checks passed."
+        ),
         "markers": [],
     }
 
@@ -174,16 +190,17 @@ def scan_document(file_bytes, file_type="pdf"):
     if not file_bytes:
         return {
             "safe": False,
+            "status": "flagged",
             "reason": "Document is empty.",
         }
 
     if len(file_bytes) > MAX_FILE_SIZE:
         return {
             "safe": False,
+            "status": "flagged",
             "reason": "Document exceeds maximum allowed size.",
         }
 
-    # Real malware scan first.
     clam_result = _clamav_scan(
         file_bytes,
         file_type,
@@ -192,7 +209,6 @@ def scan_document(file_bytes, file_type="pdf"):
     if not clam_result["safe"]:
         return clam_result
 
-    # Additional format-specific checks.
     if file_type == "pdf":
         format_result = _pdf_scan(file_bytes)
 
@@ -205,7 +221,10 @@ def scan_document(file_bytes, file_type="pdf"):
     else:
         return {
             "safe": False,
-            "reason": f"Unsupported document type: {file_type}",
+            "status": "flagged",
+            "reason": (
+                f"Unsupported document type: {file_type}"
+            ),
         }
 
     if not format_result["safe"]:
@@ -213,7 +232,11 @@ def scan_document(file_bytes, file_type="pdf"):
 
     return {
         "safe": True,
-        "reason": "ClamAV and format-specific security checks passed.",
+        "status": "safe",
+        "reason": (
+            "ClamAV and format-specific "
+            "security checks passed."
+        ),
         "scanner": "clamdscan",
         "markers": [],
     }

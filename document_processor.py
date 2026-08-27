@@ -6,6 +6,7 @@ from ai_extractor import extract_resume_data
 from document_cache import get_document_by_hash, save_document
 from document_text_extractor import extract_text
 from security_scanner import scan_document
+from pipeline_errors import DocumentFlaggedError
 
 
 def process_document_bytes(
@@ -27,20 +28,40 @@ def process_document_bytes(
             f"Unsupported document type for current parser: {file_type}"
         )
 
-    security_result = scan_document(file_bytes, file_type)
+    security_result = scan_document(
+        file_bytes,
+        file_type,
+    )
 
     if not security_result["safe"]:
+        security_status = security_result.get(
+            "status",
+            "failed",
+        )
+
+        cache_status = (
+            "flagged"
+            if security_status == "flagged"
+            else "failed"
+        )
+
         save_document(
             file_bytes=file_bytes,
             source_url=source_url,
             filename=filename,
-            status="blocked",
+            status=cache_status,
             result=security_result,
         )
 
-        raise ValueError(
-            f"Document blocked: {security_result['reason']}"
+        message = (
+            f"Document {cache_status}: "
+            f"{security_result['reason']}"
         )
+
+        if cache_status == "flagged":
+            raise DocumentFlaggedError(message)
+
+        raise RuntimeError(message)
 
     print("Security checks passed.")
     print("New document. Processing...")

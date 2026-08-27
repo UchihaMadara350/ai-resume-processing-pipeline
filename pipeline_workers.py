@@ -3,6 +3,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from typing import Any
 
+from pipeline_errors import DocumentFlaggedError
+
 
 @dataclass
 class ProcessingResult:
@@ -52,9 +54,19 @@ def process_jobs(
                 results.append(
                     future.result()
                 )
+
+            except DocumentFlaggedError as error:
+                results.append({
+                    "success": False,
+                    "status": "flagged",
+                    "candidate": job,
+                    "error": str(error),
+                })
+
             except Exception as error:
                 results.append({
                     "success": False,
+                    "status": "failed",
                     "candidate": job,
                     "error": str(error),
                 })
@@ -69,21 +81,33 @@ def upload_results(
 ):
     submitted = 0
 
+    uploadable = [
+        item
+        for item in results
+        if item.get("success")
+        and item.get("status", "processed") == "processed"
+    ]
+
     with ThreadPoolExecutor(
         max_workers=max_workers,
         thread_name_prefix="uploader",
     ) as executor:
         future_map = {
-            executor.submit(upload_one, item): item
-            for item in results
+            executor.submit(
+                upload_one,
+                item,
+            ): item
+            for item in uploadable
         }
 
         for future in as_completed(future_map):
+            item = future_map[future]
+
             try:
                 if future.result():
                     submitted += 1
+
             except Exception as error:
-                item = future_map[future]
                 print(
                     f"Upload failed for candidate "
                     f"{item['candidate'].get('id')}: {error}"
