@@ -15,22 +15,6 @@ class ProcessingResult:
     reused: bool
 
 
-class DocumentLockManager:
-    def __init__(self):
-        self._locks = {}
-        self._manager_lock = threading.Lock()
-
-    def get_lock(self, sha256):
-        with self._manager_lock:
-            lock = self._locks.get(sha256)
-
-            if lock is None:
-                lock = threading.Lock()
-                self._locks[sha256] = lock
-
-            return lock
-
-
 def process_jobs(
     jobs,
     process_one,

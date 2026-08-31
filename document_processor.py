@@ -1,9 +1,7 @@
-import hashlib
 import tempfile
 from pathlib import Path
 
 from ai_extractor import extract_resume_data
-from document_cache import get_document_by_hash, save_document
 from document_text_extractor import extract_text
 from security_scanner import scan_document
 from pipeline_errors import DocumentFlaggedError
@@ -15,17 +13,9 @@ def process_document_bytes(
     filename="document",
     file_type="pdf",
 ):
-    sha256 = hashlib.sha256(file_bytes).hexdigest()
-
-    cached = get_document_by_hash(sha256)
-
-    if cached and cached["status"] == "processed":
-        print("Cache hit: reusing processed result.")
-        return cached["result_json"]
-
     if file_type not in {"pdf", "docx"}:
-        raise ValueError(
-            f"Unsupported document type for current parser: {file_type}"
+        raise DocumentFlaggedError(
+            f"Document flagged: Unsupported document type: {file_type}"
         )
 
     security_result = scan_document(
@@ -43,14 +33,6 @@ def process_document_bytes(
             "flagged"
             if security_status == "flagged"
             else "failed"
-        )
-
-        save_document(
-            file_bytes=file_bytes,
-            source_url=source_url,
-            filename=filename,
-            status=cache_status,
-            result=security_result,
         )
 
         message = (
@@ -86,14 +68,6 @@ def process_document_bytes(
             )
 
         result = extract_resume_data(text)
-
-        save_document(
-            file_bytes=file_bytes,
-            source_url=source_url,
-            filename=filename,
-            status="processed",
-            result=result,
-        )
 
         return result
 

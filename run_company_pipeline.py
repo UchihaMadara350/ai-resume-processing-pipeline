@@ -3,7 +3,6 @@ import os
 import re
 from pathlib import Path
 
-from document_cache import get_document_by_hash
 from document_fetcher import download_document
 from document_processor import process_document_bytes
 from excel_exporter import export_resume_to_excel
@@ -12,7 +11,6 @@ from microprix_submitter import MicroprixSubmitter
 from pipeline_errors import DocumentFlaggedError
 from job_status import get_job_status, set_job_status
 from pipeline_workers import (
-    DocumentLockManager,
     process_jobs,
     upload_results,
 )
@@ -46,12 +44,11 @@ def make_output_paths(candidate):
     )
 
 
-def build_processor(client, lock_manager):
+def build_processor(client):
     def process_one(candidate):
         candidate_id = candidate.get("id")
         document_url = candidate.get("document_url")
         document_filename = candidate.get("document_filename")
-        sha256 = None
 
         if not document_url:
             set_job_status(
@@ -83,49 +80,25 @@ def build_processor(client, lock_manager):
             document = download_document(document_url)
 
             file_bytes = document["bytes"]
-            sha256 = document["sha256"]
             file_type = document["file_type"]
 
-            set_job_status(
-                candidate_id=candidate_id,
-                status="processing",
-                document_hash=sha256,
-                filename=document_filename,
+            print(
+                f"[AI] Candidate {candidate_id}: "
+                f"processing {file_type}"
             )
 
-            lock = lock_manager.get_lock(sha256)
+            result = process_document_bytes(
+                file_bytes=file_bytes,
+                source_url=document_url,
+                filename=document_filename or "document",
+                file_type=file_type,
+            )
 
-            with lock:
-                cached = get_document_by_hash(sha256)
-
-                if cached and cached["status"] == "processed":
-                    print(
-                        f"[CACHE] Candidate {candidate_id}: "
-                        "reusing processed result."
-                    )
-
-                    result = cached["result_json"]
-                    reused = True
-
-                else:
-                    print(
-                        f"[AI] Candidate {candidate_id}: "
-                        f"processing {file_type}"
-                    )
-
-                    result = process_document_bytes(
-                        file_bytes=file_bytes,
-                        source_url=document_url,
-                        filename=document_filename or "document",
-                        file_type=file_type,
-                    )
-
-                    reused = False
+            reused = False
 
             set_job_status(
                 candidate_id=candidate_id,
                 status="processed",
-                document_hash=sha256,
                 filename=document_filename,
             )
 
@@ -147,7 +120,6 @@ def build_processor(client, lock_manager):
             set_job_status(
                 candidate_id=candidate_id,
                 status="flagged",
-                document_hash=sha256,
                 filename=document_filename,
                 reason=str(error),
             )
@@ -157,7 +129,6 @@ def build_processor(client, lock_manager):
             set_job_status(
                 candidate_id=candidate_id,
                 status="failed",
-                document_hash=sha256,
                 filename=document_filename,
                 last_error=str(error),
             )
@@ -208,7 +179,6 @@ def main():
 
     client = MicroprixClient()
     submitter = MicroprixSubmitter(client)
-    lock_manager = DocumentLockManager()
 
     print("\nLogging in...")
 
@@ -232,10 +202,7 @@ def main():
         print(error)
         return 1
 
-    processor = build_processor(
-        client,
-        lock_manager,
-    )
+    processor = build_processor(client)
 
     jobs_to_process = []
 
