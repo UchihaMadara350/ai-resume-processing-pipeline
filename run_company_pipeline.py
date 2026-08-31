@@ -10,6 +10,7 @@ from microprix_client import MicroprixClient
 from microprix_submitter import MicroprixSubmitter
 from pipeline_errors import DocumentFlaggedError
 from job_status import get_job_status, set_job_status
+from clamav_manager import ensure_clamav_ready
 from pipeline_workers import (
     process_jobs,
     upload_results,
@@ -170,6 +171,16 @@ def main():
     print("=" * 70)
     print("MICROPRIX RESUME PIPELINE")
     print("=" * 70)
+
+    print("\nChecking ClamAV...")
+
+    try:
+        ensure_clamav_ready()
+        print("ClamAV: READY")
+    except Exception as error:
+        print("CLAMAV INITIALIZATION FAILED")
+        print(error)
+        return 1
     print(
         f"Processing workers: {PROCESS_WORKERS}"
     )
