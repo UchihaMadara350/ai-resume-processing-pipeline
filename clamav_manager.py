@@ -5,8 +5,14 @@ from pathlib import Path
 
 
 DATABASE_DIR = Path("/var/lib/clamav")
+
 MAX_DATABASE_AGE_SECONDS = 7 * 24 * 60 * 60
-START_TIMEOUT = 15
+
+# Give clamd enough time to initialize its socket/database.
+START_TIMEOUT = 60
+
+# Retry the readiness probe at this interval.
+READY_POLL_SECONDS = 1
 
 
 def _clamd_running():
@@ -21,6 +27,11 @@ def _clamd_running():
 
 
 def _clamd_ready():
+    """
+    A running clamd process is not enough.
+    Actually perform a tiny scan to verify that clamdscan
+    can communicate with the daemon.
+    """
     if not _clamd_running():
         return False
 
@@ -48,8 +59,9 @@ def _clamd_ready():
             check=False,
         )
 
-        # 0 = clean file, 1 = virus detected.
-        # Either means clamd accepted the scan.
+        # 0 = clean
+        # 1 = infected
+        # Both mean clamd successfully accepted the scan.
         return result.returncode in {0, 1}
 
     except (
@@ -136,7 +148,20 @@ def update_database():
     )
 
 
+def _wait_until_ready(timeout=START_TIMEOUT):
+    deadline = time.time() + timeout
+
+    while time.time() < deadline:
+        if _clamd_ready():
+            return True
+
+        time.sleep(READY_POLL_SECONDS)
+
+    return False
+
+
 def start_clamd():
+    # Already ready.
     if _clamd_ready():
         return
 
@@ -148,26 +173,35 @@ def start_clamd():
     last_error = None
 
     for command in commands:
+        # Avoid launching a second daemon if another attempt
+        # became ready while we were checking.
+        if _clamd_ready():
+            return
+
         try:
-            subprocess.Popen(
+            process = subprocess.Popen(
                 command,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 start_new_session=True,
             )
 
-            deadline = time.time() + START_TIMEOUT
+            if _wait_until_ready():
+                return
 
-            while time.time() < deadline:
-                if _clamd_ready():
-                    return
+            # The process may have exited while we were waiting.
+            poll_result = process.poll()
 
-                time.sleep(0.5)
-
-            last_error = (
-                f"{command[0]} started but clamd "
-                "did not become ready."
-            )
+            if poll_result is not None:
+                last_error = (
+                    f"{command[0]} exited with code "
+                    f"{poll_result} before becoming ready."
+                )
+            else:
+                last_error = (
+                    f"{command[0]} started, but clamd "
+                    f"was not ready within {START_TIMEOUT} seconds."
+                )
 
         except FileNotFoundError:
             last_error = (
@@ -185,7 +219,7 @@ def start_clamd():
 def ensure_clamav_ready():
     if not DATABASE_DIR.exists():
         raise RuntimeError(
-            f"ClamAV database directory does not exist: "
+            "ClamAV database directory does not exist: "
             f"{DATABASE_DIR}"
         )
 
