@@ -1,4 +1,4 @@
-# AI Resume Processing Pipeline
+# AI Resume Parser — Extract Resume PDFs to Excel & JSON with LLMs
 
 AI-powered resume parsing pipeline: drop in resume PDFs, get structured
 candidate data out as Excel and JSON.
@@ -32,3 +32,11 @@ python main.py
 ```
 
 Results land in `output/` as `.xlsx` and `.json` files.
+
+## Author
+
+Built by [Rishi Bapna](https://my-portfolio-nine-eta-65.vercel.app).
+
+---
+
+⭐ **Star this repo if it helped you** — it helps others find free, private, no-signup tools.
