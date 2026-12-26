@@ -1,5 +1,7 @@
 # AI Resume Parser — Extract Resume PDFs to Excel & JSON with LLMs
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 AI-powered resume parsing pipeline: drop in resume PDFs, get structured
 candidate data out as Excel and JSON.
 
@@ -40,3 +42,7 @@ Built by [Rishi Bapna](https://my-portfolio-nine-eta-65.vercel.app).
 ---
 
 ⭐ **Star this repo if it helped you** — it helps others find free, private, no-signup tools.
+
+## License
+
+MIT © 2026 Rishi Bapna — see [LICENSE](LICENSE).
